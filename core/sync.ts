@@ -180,11 +180,11 @@ export type SyncItemResult = {
 };
 
 /**
- * Syncs every Plaid item and every sheet-backed account, or just the Plaid
- * items in `itemIds` when given a non-empty list —
- * used right after a link so the new institution syncs immediately instead of
- * waiting for the next launch. Per-item error capture and the debounce are
- * unchanged either way.
+ * With no `itemIds`, syncs every Plaid item and every sheet-backed account.
+ * With `itemIds`, syncs just those Plaid items and no sheets — used right after
+ * a link so the new institution syncs immediately instead of waiting for the
+ * next launch. An empty list is a scope of zero items and syncs nothing (see
+ * below). Per-item error capture and the debounce are unchanged either way.
  *
  * `onProgress` reports each step as it starts, tagged with the item it belongs
  * to. It's optional so existing callers — including the GUI bridge, where a

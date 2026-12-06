@@ -24,6 +24,7 @@ useSeededScreenDb();
 const URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-abc/pub?gid=0&single=true&output=csv';
 const GOOD = 'ID,Date,Description,Amount\n1,2026-05-02,Babysitter,40\n2,2026-05-09,Babysitter,60\n';
 const NO_DESCRIPTION = 'ID,Date,Amount\n1,2026-05-02,40\n';
+const PUBLIC_WARNING = 'Anyone with this link can read the sheet, so publish only the transactions you want fungible to import.';
 
 /** Serves `body` as the published sheet for every fetch until changed. */
 let body = GOOD;
@@ -41,6 +42,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** Flat frame with modal border glyphs removed, so text wrapped inside a panel reads as one run. */
+const panelText = (r: Parameters<typeof flatFrame>[0]) => flatFrame(r).replace(/[│╭╮╰╯─]/g, ' ').replace(/\s+/g, ' ');
 const pause = (ms = 60) => new Promise((res) => setTimeout(res, ms));
 const count = async (sql: string) => Number((await db.execute(sql)).rows[0].n);
 
@@ -54,6 +57,7 @@ async function startSheetFlow(r: ReturnType<typeof renderAccounts>) {
   await waitFor(() => expect(flatFrame(r)).toContain('Cash (Pat)'));
   r.stdin.write('\r');
   await waitFor(() => expect(flatFrame(r)).toContain('Published CSV link'));
+  expect(flatFrame(r)).toContain(PUBLIC_WARNING);
   r.stdin.write(URL);
   await waitFor(() => expect(flatFrame(r)).toContain('2PACX-abc'));
 }
@@ -76,6 +80,7 @@ describe('Accounts: Google Sheet account', () => {
       const f = flatFrame(r);
       expect(f).toContain('Account added');
       expect(f).toContain('Synced — 2 new');
+      expect(f).toContain("It's excluded from net worth; its transactions still count as spending.");
     });
     expect(await count("SELECT COUNT(*) AS n FROM accounts WHERE name = 'Cash (Pat)' AND excluded = 1")).toBe(1);
     expect(await count("SELECT COUNT(*) AS n FROM transactions WHERE dedup_key LIKE 'sheet:%'")).toBe(2);
@@ -110,6 +115,7 @@ describe('Accounts: Sheet link field', () => {
     // Nickname → Type → Subtype → Net worth → Sheet link
     for (let i = 0; i < 4; i++) { r.stdin.write('\x1b[B'); await pause(10); }
     await waitFor(() => expect(flatFrame(r)).toContain('source of truth for this account'));
+    expect(panelText(r)).toContain(PUBLIC_WARNING);
   }
 
   it('keeps the panel open on a sheet that fails the check, then links and syncs a good one', async () => {

@@ -1528,7 +1528,7 @@ export function Accounts({ onNavigate, isActive, showHints }: { onNavigate: (s: 
                         : editSheetError
                         ? <Text color={C_NEGATIVE}>{editSheetError}</Text>
                         : editField === 'sheet'
-                        ? <Text dimColor>The sheet becomes the source of truth for this account. Ctrl+U clears the link, which unlinks it on save and keeps its transactions.</Text>
+                        ? <Text dimColor>The sheet becomes the source of truth for this account. Anyone with this link can read the sheet, so publish only the transactions you want fungible to import. Ctrl+U clears the link, which unlinks it on save and keeps its transactions.</Text>
                         : sheetSources.get(selectedAcct.id)?.lastError
                         ? <Text color={C_WARNING}>Last sync: {sheetSources.get(selectedAcct.id)?.lastError}</Text>
                         : null}
@@ -2182,7 +2182,7 @@ export function Accounts({ onNavigate, isActive, showHints }: { onNavigate: (s: 
                   First row: <Text color={C_NEUTRAL}>ID, Date, Description, Amount</Text>, and optionally <Text color={C_NEUTRAL}>Category</Text>.
                   {' '}Give each row its own ID (1, 2, 3…). Amount is positive for money spent.
                 </Text>
-                <Text dimColor>Anyone with a published link can read the sheet.</Text>
+                <Text dimColor>Anyone with this link can read the sheet, so publish only the transactions you want fungible to import.</Text>
               </Box>
               <Box marginTop={1} gap={1}><Text>Link: </Text><TextInput value={sheetUrl} color={C_WARNING} /></Box>
               {sheetBusy

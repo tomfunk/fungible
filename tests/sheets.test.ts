@@ -5,7 +5,15 @@ vi.mock('../core/db.js', async () => {
   return { db: await makeTestDb() };
 });
 
+vi.mock('../core/plaid.js', () => ({
+  getPlaidClient: vi.fn(),
+  plaidErrorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+}));
+
 import { db } from '../core/db.js';
+import { getPlaidClient } from '../core/plaid.js';
+import { makeFakePlaid } from './helpers/makeFakeProvider.js';
+import { seedPlaidItem } from './helpers/seedDb.js';
 import {
   parseSheetCsv, checkSheetUrl, describeSkipped, setSheetLink, clearSheetLink, getSheetSource,
   createSheetAccount, syncSheet, syncSheets, sheetTxId, SHEET_DEBOUNCE_MS,
@@ -358,13 +366,63 @@ describe('syncSheets', () => {
 });
 
 describe('syncAll', () => {
-  beforeEach(async () => { await link(ACCT, URL_A); });
+  // A Plaid item alongside the sheet, so each test shows sheets riding with
+  // (or staying out of) the same run the Plaid items take.
+  const ITEM = 'item-1';
+  const sheetBody = `${HEADER}\n1,2026-10-05,Sitter,40\n`;
+  let plaid: ReturnType<typeof makeFakePlaid>;
+  let fetchImpl: ReturnType<typeof serve>;
 
-  it('syncs sheets on a full sync but not a scoped one', async () => {
-    const fetchImpl = serve(`${HEADER}\n1,2026-10-05,Sitter,40\n`);
+  beforeEach(async () => {
+    await db.execute('DELETE FROM sync_state');
+    await link(ACCT, URL_A);
+    await seedPlaidItem(db, ITEM);
+    plaid = makeFakePlaid();
+    vi.mocked(getPlaidClient).mockReturnValue(plaid as never);
+    fetchImpl = serve(sheetBody);
     vi.stubGlobal('fetch', fetchImpl);
-    expect(await syncAll(true, ['item-none'])).toEqual([]);
+  });
+
+  it('a full sync syncs the sheet too, its result keyed by account id', async () => {
+    const results = await syncAll(true);
+    expect(results.map((r) => r.itemId).sort()).toEqual([ACCT, ITEM].sort());
+    expect(results.find((r) => r.itemId === ACCT))
+      .toEqual({ itemId: ACCT, added: 1, modified: 0, removed: 0, dupes: 0, skipped: false });
+    expect(fetchImpl).toHaveBeenCalledWith(URL_A, expect.anything());
+    expect((await sheetRows()).map((r) => r.name)).toEqual(['Sitter']);
+  });
+
+  it('a scoped sync leaves the sheet alone, even when it names a real Plaid item', async () => {
+    const results = await syncAll(true, [ITEM]);
+    expect(results.map((r) => r.itemId)).toEqual([ITEM]);
+    expect(plaid.transactionsSync).toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(await syncAll(true)).toEqual([{ itemId: ACCT, added: 1, modified: 0, removed: 0, dupes: 0, skipped: false }]);
+    expect(await sheetRows()).toEqual([]);
+  });
+
+  it('a scoped sync naming nothing that exists syncs nothing, sheets included', async () => {
+    expect(await syncAll(true, ['item-none'])).toEqual([]);
+    expect(await syncAll(true, [])).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(plaid.transactionsSync).not.toHaveBeenCalled();
+  });
+
+  it('throttles sheets for 15 minutes like Plaid items, and force overrides both', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-26T12:00:00Z'));
+    await syncAll(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(plaid.transactionsSync).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(Date.now() + SHEET_DEBOUNCE_MS - 1000);
+    const throttled = await syncAll(false);
+    expect(throttled.map((r) => [r.itemId, r.skipped]).sort()).toEqual([[ACCT, true], [ITEM, true]].sort());
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(plaid.transactionsSync).toHaveBeenCalledTimes(1);
+
+    const forced = await syncAll(true);
+    expect(forced.map((r) => [r.itemId, r.skipped]).sort()).toEqual([[ACCT, false], [ITEM, false]].sort());
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(plaid.transactionsSync).toHaveBeenCalledTimes(2);
   });
 });

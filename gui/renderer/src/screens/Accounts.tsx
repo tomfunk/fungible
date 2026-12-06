@@ -9,6 +9,8 @@ import { Modal } from '../components/Modal.js';
 import { BalanceHistoryImportModal } from '../components/BalanceHistoryImportModal.js';
 import type { LinkedAccount, ImportTarget, LinkedItem } from '../../../../core/queries.js';
 import type { ImportRow } from '../../../../core/imports.js';
+import type { SheetSource } from '../../../../core/sheets.js';
+import type { SyncItemResult } from '../../../../core/sync.js';
 import { SUBTYPE_DISPLAY, ACCOUNT_TYPES, SUBTYPES, MONTHS } from '../constants.js';
 import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import { KeyHints } from '../components/KeyHints.js';
@@ -40,6 +42,16 @@ function dupeGroupLabel(dupes: { csvSource: 'csv' | 'manual' }[]): string {
   return '';
 }
 
+/** A sheet account can be anything but bank-linked or a manual asset (see core/sheets.ts setSheetLink). */
+const canLinkSheet = (acct: LinkedAccount) => acct.item_id === null && !acct.id.startsWith('manual-');
+
+/** "12 new" or "3 new, 1 updated, 2 removed". */
+function describeSheetSync(r: SyncItemResult): string {
+  return [`${r.added} new`, ...(r.modified ? [`${r.modified} updated`] : []), ...(r.removed ? [`${r.removed} removed`] : [])].join(', ');
+}
+
+const SHEET_PRIVACY = 'Anyone with this link can read the sheet, so publish only the transactions you want fungible to import.';
+
 function fmtDate(d: string | null): string {
   if (!d) return 'never';
   const dt = new Date(d + 'T12:00:00');
@@ -60,11 +72,15 @@ export function Accounts() {
   // One row per Plaid connection — the Links tab manages items, not accounts.
   const items = useQuery(() => api.queries.getLinkedItems(), [reloadKey]) ?? [];
   const imports = useQuery(() => api.imports.getImports(), [reloadKey]) ?? [];
+  // Linked sheets by account id, for the rows and the edit panel's sheet link.
+  const sheetList = useQuery(() => api.sheets.getSheetSources(), [reloadKey]);
+  const sheetSources = new Map((sheetList ?? []).map((s) => [s.accountId, s]));
 
   const [editAcct, setEditAcct] = useState<LinkedAccount | null>(null);
   const [valueAcct, setValueAcct] = useState<LinkedAccount | null>(null);
   const [deleteAcct, setDeleteAcct] = useState<LinkedAccount | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [csvOpen, setCsvOpen] = useState(false);
   const [balanceImportOpen, setBalanceImportOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -99,7 +115,8 @@ export function Accounts() {
   const plaidConfigured = useQuery(() => api.plaid.isConfigured(), []) ?? false;
   // Item ids that failed the most recent sync (from either the startup or the
   // user-triggered path), pushed from main — used to badge account rows.
-  const { failingItems } = useSyncStatus();
+  const { failures, failingItems } = useSyncStatus();
+  const failureOf = (id: string) => failures.find((f) => f.itemId === id)?.error;
   // Whether the on-disk encryption key can still decrypt this database's Plaid
   // tokens — a lost or swapped key silently breaks every connection (#179).
   // Checked once on mount; persistent state, so it's a banner, not a toast.
@@ -115,7 +132,8 @@ export function Accounts() {
         // Row badges + global banner update from the sync-status push; here we
         // just surface a transient toast naming the account(s) and the reason.
         const desc = failed.map((r) => {
-          const names = accounts.filter((a) => a.item_id === r.itemId).map((a) => a.nickname ?? a.name);
+          // A sheet's result is keyed by its account id, a Plaid item's by item id.
+          const names = accounts.filter((a) => a.item_id === r.itemId || a.id === r.itemId).map((a) => a.nickname ?? a.name);
           return `${names.join(', ') || r.itemId}: ${r.error}`;
         }).join('  ·  ');
         showStatus(`Sync failed: ${desc}`, 8000);
@@ -129,6 +147,15 @@ export function Accounts() {
     } finally {
       setLocalSyncing(false);
     }
+  }
+
+  /** Syncs a just-linked sheet now rather than on the next sync. Main records
+   *  the outcome, so a failure badges its row. */
+  async function syncSheetNow(accountId: string): Promise<SyncItemResult> {
+    const [result] = await api.sheets.syncSheets(true, [accountId]);
+    if (!result) throw new Error('No sheet is linked to this account');
+    reload();
+    return result;
   }
 
   /** Sync only the just-linked institution(s). Scoped, so another institution's
@@ -290,6 +317,8 @@ export function Accounts() {
                   // A freshly linked institution has no accounts row yet, so it has
                   // nothing to edit or delete and no mask/type to show.
                   const awaiting = acct.awaitingFirstSync;
+                  const sheet = sheetSources.get(acct.id);
+                  const failure = failureOf(acct.item_id ?? acct.id);
                   return (
                     <tr key={acct.id} className={styles.row} onClick={awaiting ? undefined : () => setEditAcct(acct)}>
                       <td className={styles.tdName}>
@@ -299,12 +328,21 @@ export function Accounts() {
                       </td>
                       <td className="num dim">{!awaiting && acct.mask ? `···${acct.mask}` : ''}</td>
                       <td className="dim">{awaiting ? '' : (SUBTYPE_DISPLAY[raw] ?? raw)}</td>
-                      <td className="dim">{acct.institution_name ?? ''}</td>
+                      <td className="dim">{acct.institution_name ?? (sheet ? 'Google Sheet' : '')}</td>
                       <td>
-                        {failingItems.has(acct.item_id ?? acct.id) ? (
-                          <span className="neg">⚠ sync failed</span>
+                        {/* A sheet's failure badge is keyed by its account id, and its
+                            last error outlives this session's badge; clicking the row
+                            opens the edit panel, which shows the reason. */}
+                        {failure !== undefined ? (
+                          <span className="neg" title={failure}>⚠ sync failed</span>
                         ) : awaiting ? (
                           <span className="warn">◷ awaiting first sync</span>
+                        ) : sheet?.lastError ? (
+                          <span className="warn" title={sheet.lastError}>⚠ check its sheet</span>
+                        ) : sheet ? (
+                          sheet.lastSyncedAt !== null
+                            ? <span className="dim">synced <span className="pos">{fmtSyncedAt(sheet.lastSyncedAt)}</span></span>
+                            : <span className="warn">not synced</span>
                         ) : acct.balance_age ? (
                           <span className={acct.balance_age.isStale ? 'warn' : 'dim'}>
                             {fmtBalanceAge(acct.balance_age)}
@@ -465,9 +503,13 @@ export function Accounts() {
             <div className={styles.addTitle}>Manual asset</div>
             <div className="dim">House, car, or other asset tracked by value</div>
           </button>
+          <button className={styles.addCard} onClick={() => setSheetOpen(true)}>
+            <div className={styles.addTitle}>Google Sheet</div>
+            <div className="dim">An account whose transactions come from a sheet, like cash</div>
+          </button>
           <button className={styles.addCard} onClick={() => void forceSync()} disabled={syncing}>
             <div className={styles.addTitle}>{syncing ? 'Syncing…' : 'Force sync'}</div>
-            <div className="dim">Re-sync all linked accounts from Plaid now</div>
+            <div className="dim">Re-sync all linked accounts from Plaid and sheets now</div>
           </button>
         </div>
       )}
@@ -589,11 +631,21 @@ export function Accounts() {
         <EditAccountModal
           acct={editAcct}
           members={members}
+          sheet={sheetSources.get(editAcct.id) ?? null}
+          syncFailure={failureOf(editAcct.item_id ?? editAcct.id) ?? null}
           onClose={() => setEditAcct(null)}
-          onSaved={(name) => {
+          onSaved={(name, { sheetLinked }) => {
+            const id = editAcct.id;
             setEditAcct(null);
-            showStatus(`Updated ${name}`);
             reload();
+            if (!sheetLinked) {
+              showStatus(`Updated ${name}`);
+              return;
+            }
+            showStatus(`Updated ${name} — syncing its sheet…`, 8000);
+            void syncSheetNow(id)
+              .then((r) => showStatus(r.error ? `${name}: ${r.error}` : `${name}: synced — ${describeSheetSync(r)}`, r.error ? 8000 : 4000))
+              .catch((err) => showStatus(`${name}: ${err instanceof Error ? err.message : String(err)}`, 8000));
           }}
         />
       )}
@@ -650,6 +702,21 @@ export function Accounts() {
           onSaved={(name) => {
             setManualOpen(false);
             showStatus(`${name} added`);
+            reload();
+            setTab('accounts');
+          }}
+        />
+      )}
+
+      {sheetOpen && (
+        <SheetAccountModal
+          syncNow={syncSheetNow}
+          onClose={() => {
+            setSheetOpen(false);
+            reload();
+          }}
+          onDone={() => {
+            setSheetOpen(false);
             reload();
             setTab('accounts');
           }}
@@ -969,13 +1036,20 @@ function LinkBankModal({
 function EditAccountModal({
   acct,
   members,
+  sheet,
+  syncFailure,
   onClose,
   onSaved,
 }: {
   acct: LinkedAccount;
   members: string[];
+  /** The account's sheet link, if it has one. */
+  sheet: SheetSource | null;
+  /** This session's sync failure for the account, if any. */
+  syncFailure: string | null;
   onClose: () => void;
-  onSaved: (name: string) => void;
+  /** `sheetLinked`: a new sheet link was saved, so the caller syncs it now. */
+  onSaved: (name: string, opts: { sheetLinked: boolean }) => void;
 }) {
   const [nickname, setNickname] = useState(acct.nickname ?? '');
   const [owner, setOwner] = useState(acct.owner ?? '');
@@ -989,18 +1063,42 @@ function EditAccountModal({
   const [typeTouched, setTypeTouched] = useState(false);
   const [apr, setApr] = useState(acct.apr !== null && acct.apr !== undefined ? String(acct.apr) : '');
   const [excluded, setExcluded] = useState(acct.excluded);
+  const sheetCapable = canLinkSheet(acct);
+  const [sheetUrl, setSheetUrl] = useState(sheet?.url ?? '');
+  // Kept in the panel rather than a toast: it says what to fix in the sheet.
+  const [sheetError, setSheetError] = useState('');
+  // Saving a new sheet link fetches the sheet first.
+  const [saving, setSaving] = useState(false);
 
   const isDebt = type === 'credit' || type === 'loan';
   const subtypes = SUBTYPES[type] ?? [];
 
   async function save() {
+    if (saving) return;
     const aprVal = apr.trim() ? parseFloat(apr) : null;
+    // The sheet link goes first: linking checks the sheet, and when that fails
+    // the panel stays open on the reason so the sheet can be fixed.
+    const sheetAfter = sheetUrl.trim();
+    const relinking = sheetCapable && sheetAfter !== (sheet?.url ?? '');
+    if (relinking) {
+      setSaving(true);
+      setSheetError('');
+      try {
+        if (sheetAfter) await api.sheets.setSheetLink(acct.id, sheetAfter);
+        else await api.sheets.clearSheetLink(acct.id);
+      } catch (err) {
+        setSheetError(err instanceof Error ? err.message : String(err));
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
     if (typeTouched) await api.accounts.updateAccountTypeSubtype(acct.id, type, subtype.trim() || null);
     await api.accounts.updateAccountNickname(acct.id, nickname.trim() || null);
     await api.accounts.updateAccountOwner(acct.id, owner.trim() || null);
     if (isDebt) await api.accounts.updateAccountApr(acct.id, aprVal !== null && !isNaN(aprVal) ? aprVal : null);
     await api.accounts.updateAccountExcluded(acct.id, excluded);
-    onSaved(nickname.trim() || acct.name);
+    onSaved(nickname.trim() || acct.name, { sheetLinked: relinking && sheetAfter !== '' });
   }
 
   return (
@@ -1069,12 +1167,56 @@ function EditAccountModal({
           <input type="checkbox" checked={excluded} onChange={(e) => setExcluded(e.target.checked)} />
           <span>Exclude from net worth</span>
         </label>
+        {sheetCapable && (
+          <>
+            <label htmlFor="sheet-link">Sheet link</label>
+            <div className={styles.inlineRow}>
+              <input
+                id="sheet-link"
+                value={sheetUrl}
+                onChange={(e) => {
+                  setSheetUrl(e.target.value);
+                  setSheetError('');
+                }}
+                placeholder="published CSV link"
+              />
+              {sheetUrl && (
+                <button
+                  className="btnSecondary"
+                  onClick={() => {
+                    setSheetUrl('');
+                    setSheetError('');
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
+      {sheetCapable && (
+        saving ? (
+          <p className="warn">Checking the sheet…</p>
+        ) : sheetError ? (
+          <p className="neg">{sheetError}</p>
+        ) : (
+          <>
+            {(syncFailure ?? sheet?.lastError) && (
+              <p className="warn">Last sync: {syncFailure ?? sheet?.lastError}</p>
+            )}
+            <p className="dim">
+              The sheet becomes the source of truth for this account. {SHEET_PRIVACY} Clear removes the link, which
+              unlinks it on save and keeps its transactions.
+            </p>
+          </>
+        )
+      )}
       <div className="modalActions">
         <button className="btnSecondary" onClick={onClose}>
           Cancel
         </button>
-        <button className="btnPrimary" onClick={() => void save()}>
+        <button className="btnPrimary" onClick={() => void save()} disabled={saving}>
           Save
         </button>
       </div>
@@ -1172,6 +1314,150 @@ function ManualAssetModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
         </button>
         <button className="btnPrimary" onClick={() => void save()}>
           Add asset
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Google Sheet account ────────────────────────────────────────────────────
+
+function SheetAccountModal({
+  syncNow,
+  onClose,
+  onDone,
+}: {
+  syncNow: (accountId: string) => Promise<SyncItemResult>;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [step, setStep] = useState<'name' | 'link' | 'done'>('name');
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SyncItemResult | null>(null);
+
+  async function save() {
+    if (busy || !url.trim()) return;
+    setBusy(true);
+    setError('');
+    let id: string;
+    try {
+      id = await api.sheets.createSheetAccount(name, url);
+    } catch (err) {
+      // Nothing was created; stay on the link so the sheet can be fixed and retried.
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+      return;
+    }
+    try {
+      setResult(await syncNow(id));
+    } catch (err) {
+      setResult({ itemId: id, added: 0, modified: 0, removed: 0, dupes: 0, skipped: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    setBusy(false);
+    setStep('done');
+  }
+
+  if (step === 'done' && result) {
+    return (
+      <Modal title="Account added" onClose={onDone} accent="var(--positive)">
+        <p>
+          <span className="accent">{name.trim()}</span> syncs from its sheet with every sync. It&apos;s excluded from net
+          worth; its transactions still count as spending.
+        </p>
+        {result.added + result.modified + result.removed > 0 && <p>Synced — {describeSheetSync(result)}</p>}
+        {result.error ? (
+          <p className="warn">{result.error}</p>
+        ) : (
+          result.added === 0 && <p className="dim">The sheet has no rows yet.</p>
+        )}
+        <p className="dim">
+          Next: set its owner by clicking the account on the Accounts tab. To tag every row, add a tag rule scoped to
+          this account on the Rules screen.
+        </p>
+        <div className="modalActions">
+          <button className="btnPrimary" onClick={onDone} autoFocus>
+            Done
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (step === 'name') {
+    const next = () => {
+      if (!name.trim()) return;
+      setError('');
+      setStep('link');
+    };
+    return (
+      <Modal title="Google Sheet — Account name" onClose={onClose}>
+        <p className="dim">A sheet you keep becomes the source of truth for this account&apos;s transactions (e.g. &quot;Cash (Pat)&quot;)</p>
+        <div className={styles.formGrid}>
+          <label htmlFor="sheet-name">Name</label>
+          <input
+            id="sheet-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') next();
+            }}
+            autoFocus
+          />
+        </div>
+        <div className="modalActions">
+          <button className="btnSecondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btnPrimary" onClick={next} disabled={!name.trim()}>
+            Next
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    // While the sheet is being checked, closing would leave the account half-made
+    // in the user's mind; the check is bounded by core's fetch timeout.
+    <Modal title="Google Sheet — Published CSV link" onClose={() => { if (!busy) onClose(); }}>
+      <p className="dim">
+        Account: <span className="accent">{name.trim()}</span>
+      </p>
+      <p className="dim">
+        In Google Sheets: File → Share → Publish to web, pick the tab and &quot;Comma-separated values (.csv)&quot;,
+        publish, and copy the link.
+      </p>
+      <p className="dim">
+        First row: <strong>ID, Date, Description, Amount</strong>, and optionally <strong>Category</strong>. Give each
+        row its own ID (1, 2, 3…). Amount is positive for money spent.
+      </p>
+      <p className="dim">{SHEET_PRIVACY}</p>
+      <div className={styles.formGrid}>
+        <label htmlFor="sheet-url">Link</label>
+        <input
+          id="sheet-url"
+          value={url}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            setError('');
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void save();
+          }}
+          disabled={busy}
+          autoFocus
+        />
+      </div>
+      {busy ? <p className="warn">Checking the sheet…</p> : error && <p className="neg">{error}</p>}
+      <div className="modalActions">
+        <button className="btnSecondary" onClick={() => setStep('name')} disabled={busy}>
+          Back
+        </button>
+        <button className="btnPrimary" onClick={() => void save()} disabled={busy || !url.trim()}>
+          Add account
         </button>
       </div>
     </Modal>
