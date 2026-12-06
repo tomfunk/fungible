@@ -29,7 +29,7 @@ const GOLDEN: Record<string, string[]> = {
     'getAccountRows', 'getOwnerRows', 'getFilterOptions', 'getCategoryDriftData', 'getFlexDriftData',
     'getAccountDriftData', 'getSearchFilteredData', 'countSearchMatches', 'getTransactions', 'getAllCategories',
     'getHiddenCategorySet', 'getNetWorthHistory', 'getAccountsWithBalances', 'getLinkedAccounts', 'getLinkedItems',
-    'getImportTargets', 'getAllTags', 'getTagSummary',
+    'getImportTargets', 'getAllTags', 'getTagSummary', 'getTransactionDetail',
   ],
   transactions: [
     'setTransactionCategory', 'clearTransactionOverride', 'setTransactionDate', 'clearTransactionDate',
@@ -55,6 +55,7 @@ const GOLDEN: Record<string, string[]> = {
   ],
   imports: ['getImports', 'getImportsOfFile', 'getImportImpact', 'deleteImport', 'moveImport'],
   balanceImport: ['previewBalanceImport', 'commitBalanceImport'],
+  sheets: ['getSheetSources', 'createSheetAccount', 'setSheetLink', 'clearSheetLink', 'syncSheets'],
   profile: ['loadProfile', 'saveProfile', 'getHouseholdMembers'],
   canvas: ['loadHistory', 'deleteHistoryEntry', 'loadCurrentSpec', 'updateSpec'],
   sync: ['syncAll', 'deleteCursorAndResync', 'getStatus', 'getLastSyncedAt', 'isSyncing'],

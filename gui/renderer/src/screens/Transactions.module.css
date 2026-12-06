@@ -120,7 +120,10 @@
   width: 120px;
 }
 .colActions {
-  width: 130px;
+  /* Must fit the widest button set (tag unignore clear delete, ~215px incl.
+     margins + right inset). At 130px the buttons overflowed the fixed-width
+     cell and the last one poked past the hover highlight. */
+  width: 230px;
 }
 
 .table thead th {
@@ -221,6 +224,13 @@
   margin-left: 1px;
 }
 
+/* Still pending at the bank (tx.pending). Every summary total leaves these
+   out, so the list labels them. Matches the TUI's "pending" label (C_WARNING). */
+.pendingMark {
+  color: var(--warning);
+  margin-right: 6px;
+}
+
 .tdDesc {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -262,7 +272,7 @@
 .tdActions {
   white-space: nowrap;
   text-align: right !important;
-  padding-right: 10px !important;
+  padding-right: 12px !important;
 }
 
 .rowBtn {
@@ -271,7 +281,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 2px 7px;
-  margin-left: 4px;
+  margin-left: 6px;
   visibility: hidden;
 }
 
@@ -337,4 +347,33 @@
 .amountInput {
   width: 100px;
   margin-left: 8px;
+}
+
+.detailBlock {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 4px 14px;
+  font-size: 13px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.detailBlock > span:nth-child(odd) {
+  color: var(--text-dim);
+}
+
+.detailNote {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.pendingBadge {
+  grid-column: 2;
+  justify-self: start;
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--warn, var(--text-dim));
 }
