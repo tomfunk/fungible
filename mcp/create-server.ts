@@ -280,7 +280,7 @@ export function createMcpServer(opts: { afterWrite?: () => void } = {}): McpServ
 
   server.tool(
     'sync',
-    'Sync latest transactions from Plaid for all connected accounts.',
+    'Sync latest transactions for all linked accounts (Plaid and Google Sheets). Transactions whose rows were removed from a sheet are deleted.',
     {},
     () => run('sync', {}),
   );
