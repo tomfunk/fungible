@@ -14,3 +14,16 @@ updates:
           - "react-dom"
           - "@types/react"
           - "@types/react-dom"
+      # @vitejs/plugin-react peer-requires a specific vite major, and
+      # electron-vite must support that same major, so bump all three together.
+      vite:
+        patterns:
+          - "vite"
+          - "electron-vite"
+          - "@vitejs/plugin-react"
+      # @vitest/coverage-v8 peer-requires the exact vitest version, so keep
+      # vitest and its @vitest/* packages in one PR.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
