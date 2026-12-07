@@ -74,7 +74,7 @@ fungible --version   # print installed version
 fungible
 ```
 
-**From source** (Node.js 22+, also works on Linux/WSL)
+**From source** (Node.js 22.12+, also works on Linux/WSL)
 
 ```bash
 git clone https://github.com/tomfunk/fungible

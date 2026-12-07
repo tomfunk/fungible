@@ -4,7 +4,7 @@ Tests use [Vitest](https://vitest.dev/). No external services are needed: the da
 
 ## Running
 
-Node 22 or newer is required (`nvm use 22`); older versions fail spuriously.
+Node 22.12 or newer is required (`nvm install 22 && nvm use 22` gets the latest 22.x); older versions fail spuriously.
 
 ```bash
 npm test                 # all unit/integration tests, once
