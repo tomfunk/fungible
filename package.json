@@ -22,14 +22,14 @@
     "mcp": "node --import tsx/esm mcp/server.ts",
     "api": "node --import tsx/esm api/server.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui/renderer",
-    "test": "node -e \"if (+process.versions.node.split('.')[0] < 22) { console.error('Node >=22 required (found ' + process.version + '). Run: nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest run",
-    "test:watch": "node -e \"if (+process.versions.node.split('.')[0] < 22) { console.error('Node >=22 required (found ' + process.version + '). Run: nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest",
-    "test:coverage": "node -e \"if (+process.versions.node.split('.')[0] < 22) { console.error('Node >=22 required (found ' + process.version + '). Run: nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest run --coverage",
+    "test": "node -e \"const [a, b] = process.versions.node.split('.').map(Number); if (a < 22 || (a === 22 && b < 12)) { console.error('Node >=22.12 required (found ' + process.version + '). Run: nvm install 22 && nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest run",
+    "test:watch": "node -e \"const [a, b] = process.versions.node.split('.').map(Number); if (a < 22 || (a === 22 && b < 12)) { console.error('Node >=22.12 required (found ' + process.version + '). Run: nvm install 22 && nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest",
+    "test:coverage": "node -e \"const [a, b] = process.versions.node.split('.').map(Number); if (a < 22 || (a === 22 && b < 12)) { console.error('Node >=22.12 required (found ' + process.version + '). Run: nvm install 22 && nvm use 22'); process.exit(1); }\" && node ./node_modules/.bin/vitest run --coverage",
     "test:e2e": "electron-vite build && playwright test"
   },
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "bin": {
     "fungible": "bin/fungible"
@@ -57,17 +57,17 @@
     "@types/node": "^26.4.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@vitest/coverage-v8": "^5.0.0",
     "electron": "^44.4.5",
     "electron-builder": "^26.18.0",
-    "electron-vite": "^5.0.0",
+    "electron-vite": "^6.0.0",
     "ink-testing-library": "^4.0.0",
     "jsdom": "^30.0.1",
     "react-dom": "^19.3.1",
     "recharts": "^3.10.1",
     "typescript": "^7.0.2",
-    "vite": "^7.3.5",
+    "vite": "^8.4.1",
     "vitest": "^5.0.5"
   }
 }
