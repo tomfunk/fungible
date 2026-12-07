@@ -22,6 +22,7 @@ import { deleteAccount } from '../core/accounts.js';
 import { syncAll } from '../core/sync.js';
 import { getOrCreateTag, addTagToTransactions } from '../core/tags.js';
 import { setTransactionDate } from '../core/transactions.js';
+import { describeToolCallDetailed } from '../core/tools.js';
 
 const URL_A = 'https://docs.google.com/spreadsheets/d/e/2PACX-abc/pub?gid=0&single=true&output=csv';
 const URL_B = 'https://docs.google.com/spreadsheets/d/e/2PACX-def/pub?gid=0&single=true&output=csv';
@@ -424,5 +425,20 @@ describe('syncAll', () => {
     expect(forced.map((r) => [r.itemId, r.skipped]).sort()).toEqual([[ACCT, false], [ITEM, false]].sort());
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(plaid.transactionsSync).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('sync confirmation text', () => {
+  it('stays generic when no account mirrors a sheet', async () => {
+    expect(await describeToolCallDetailed('sync', {})).toBe('Sync linked accounts');
+  });
+
+  it('warns that sheet-removed rows are deleted once a sheet is linked', async () => {
+    await link(ACCT, URL_A);
+    expect(await describeToolCallDetailed('sync', {}))
+      .toBe('Sync linked accounts, including 1 Google Sheet (rows removed from a sheet delete their transactions)');
+    await db.execute({ sql: "INSERT INTO accounts (id, name, type) VALUES ('csv-acct-two', 'Petty', 'other')", args: [] });
+    await link('csv-acct-two', URL_B);
+    expect(await describeToolCallDetailed('sync', {})).toContain('including 2 Google Sheets');
   });
 });

@@ -460,7 +460,7 @@ export const TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'sync',
-    description: 'Sync latest transactions from Plaid for all connected accounts.',
+    description: 'Sync latest transactions for all linked accounts (Plaid and Google Sheets). Transactions whose rows were removed from a sheet are deleted.',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -532,7 +532,7 @@ export function describeToolCall(name: string, input: Record<string, unknown>): 
     case 'delete_name_rule':       return `Delete name rule #${n('id')}`;
     case 'tag_transaction':        return `${input['add'] ? 'Add' : 'Remove'} tag #${s('tag')} on transaction [id: ${s('id')}]`;
     case 'toggle_hidden_category': return `${input['hide'] ? 'Hide' : 'Unhide'} category "${s('category')}"`;
-    case 'sync':                   return 'Sync transactions from Plaid';
+    case 'sync':                   return 'Sync linked accounts';
     case 'import_balance_history': return 'Import balance history from CSV';
     default:                       return name;
   }
@@ -565,6 +565,11 @@ export async function describeToolCallDetailed(name: string, input: Record<strin
     } catch (e) {
       return `Import balance history (${e instanceof Error ? e.message : String(e)})`;
     }
+  }
+  if (name === 'sync') {
+    // Sheet accounts mirror their sheet, so a sync can delete transactions; say so only when one exists.
+    const sheets = await db.execute('SELECT COUNT(*) AS n FROM sheet_sources').then((r) => Number(r.rows[0]?.['n'] ?? 0), () => 0);
+    if (sheets > 0) return `Sync linked accounts, including ${sheets} Google Sheet${sheets === 1 ? '' : 's'} (rows removed from a sheet delete their transactions)`;
   }
   return describeToolCall(name, input);
 }
