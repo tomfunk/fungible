@@ -57,6 +57,10 @@ const GOLDEN: Record<string, string[]> = {
   balanceImport: ['previewBalanceImport', 'commitBalanceImport'],
   sheets: ['getSheetSources', 'createSheetAccount', 'setSheetLink', 'clearSheetLink', 'syncSheets'],
   profile: ['loadProfile', 'saveProfile', 'getHouseholdMembers'],
+  split: [
+    'getSplitConfig', 'getSettleMonths', 'setupSplit', 'settleMonth', 'unsettleMonth', 'countTransactionsTagged',
+    'addRatio', 'updateRatio', 'deleteRatio', 'getReviewQueue', 'reviewTransaction', 'undoReview',
+  ],
   canvas: ['loadHistory', 'deleteHistoryEntry', 'loadCurrentSpec', 'updateSpec'],
   sync: ['syncAll', 'deleteCursorAndResync', 'getStatus', 'getLastSyncedAt', 'isSyncing'],
   config: ['writeEnv'],
