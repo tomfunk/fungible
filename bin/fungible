@@ -30,6 +30,9 @@ for arg in "$@"; do
   fi
 done
 
+# Point tsx at the package tsconfig so JSX compiles the same from any working directory
+export TSX_TSCONFIG_PATH="$PACKAGE_DIR/tsconfig.json"
+
 # Resolve tsx/esm via Node's module resolution (handles any tsx version)
 TSX_ESM=$(node --no-warnings -e \
   "const r=require('module').createRequire('$PACKAGE_DIR/package.json');process.stdout.write(r.resolve('tsx/esm'))")
