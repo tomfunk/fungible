@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { calcN } from './calculator.js';
 import {
-  TRAILING_12MO_AVERAGES_SQL, getTrailing12moTotalsAsOf, getHealthBalanceHistory,
+  TRAILING_12MO_AVERAGES_SQL, getTrailing12moTotalsAsOf, getHealthBalanceHistory, getMonthsOfDataAsOf,
   type NetWorthGranularity,
 } from './queries.js';
 import { BASIS_LABEL, type MetricBasis } from './dateUtils.js';
@@ -156,6 +156,8 @@ export type HealthHistoryPeriod = {
   basisLabel: string;
 };
 
+const HISTORY_MIN_MONTHS = 6;
+
 /**
  * HealthData's fields, tracked over time. Field names deliberately mirror
  * HealthData (avgMonthlyExpenses/monthlyIncome/monthlySavings, not
@@ -167,9 +169,10 @@ export type HealthHistoryPeriod = {
  * and gui's Health.tsx), not persisted settings, so gui/tui re-run the pure
  * functions in health-metrics.ts per period with their own live dial values.
  *
- * Every period is returned. As in getTrailing12moAverages, one with under 12
- * months of prior transactions averages over the months it does have (minimum
- * 1) instead of being diluted by 12.
+ * History starts once there are HISTORY_MIN_MONTHS of transaction data behind
+ * a period; earlier ones are omitted (before the `periods` slice), so it is
+ * empty with no transactions or less data than that. From there to 12 months,
+ * averages are over the months that exist. The live snapshot has no minimum.
  *
  * One windowed query for the balance fields (getHealthBalanceHistory), plus
  * one getTrailing12moTotalsAsOf call per period for the trailing-12mo
@@ -181,7 +184,9 @@ export async function getHealthHistory(
   periods?: number,
 ): Promise<HealthHistoryPeriod[]> {
   const balanceRows = await getHealthBalanceHistory(granularity);
-  const limited = periods !== undefined && periods > 0 ? balanceRows.slice(-periods) : balanceRows;
+  const months = await Promise.all(balanceRows.map((row) => getMonthsOfDataAsOf(row.asOf)));
+  const eligible = balanceRows.filter((_, i) => (months[i] ?? 0) >= HISTORY_MIN_MONTHS);
+  const limited = periods !== undefined && periods > 0 ? eligible.slice(-periods) : eligible;
   const basis: MetricBasis = 'trailing-365d';
   const basisLabel = BASIS_LABEL[basis];
   return Promise.all(limited.map(async (row) => {

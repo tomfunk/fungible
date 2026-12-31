@@ -173,6 +173,9 @@ describe('getHealthHistory', () => {
     await tx('2025-01-05', 'Groceries', 500);
     await tx('2025-02-05', 'Groceries', 600);
     await tx('2025-03-05', 'Groceries', 700);
+    // Older than every period's 12-month window: clears the 6-month minimum and
+    // makes the divisor 12 without adding to any sum.
+    await tx('2023-01-01', 'Groceries', 1);
   });
 
   it('returns one row per period, ordered ascending', async () => {
@@ -186,21 +189,19 @@ describe('getHealthHistory', () => {
 
     // January only sees the Jan 5/10 transactions (asOf = 2025-01-15).
     expect(jan.asOf).toBe('2025-01-15');
-    expect(jan.monthlyIncome).toBeCloseTo(3000);
-    expect(jan.avgMonthlyExpenses).toBeCloseTo(500);
+    expect(jan.monthlyIncome).toBeCloseTo(3000 / 12);
+    expect(jan.avgMonthlyExpenses).toBeCloseTo(500 / 12);
 
     // February additionally sees the Feb 5/10 transactions.
     expect(feb.asOf).toBe('2025-02-15');
-    const febMonths = 1 + 11 / (365 / 12); // Jan 5 .. Feb 15
-    expect(feb.monthlyIncome).toBeCloseTo(6000 / febMonths);
-    expect(feb.avgMonthlyExpenses).toBeCloseTo(1100 / febMonths);
+    expect(feb.monthlyIncome).toBeCloseTo(6000 / 12);
+    expect(feb.avgMonthlyExpenses).toBeCloseTo(1100 / 12);
 
     // March sees all six.
     expect(mar.asOf).toBe('2025-03-15');
-    const marMonths = 2 + 11 / (365 / 12); // Jan 5 .. Mar 15
-    expect(mar.monthlyIncome).toBeCloseTo(9000 / marMonths);
-    expect(mar.avgMonthlyExpenses).toBeCloseTo(1800 / marMonths);
-    expect(mar.monthlySavings).toBeCloseTo((9000 - 1800) / marMonths);
+    expect(mar.monthlyIncome).toBeCloseTo(9000 / 12);
+    expect(mar.avgMonthlyExpenses).toBeCloseTo(1800 / 12);
+    expect(mar.monthlySavings).toBeCloseTo((9000 - 1800) / 12);
   });
 
   it('carries the balance-history snapshot fields per period, matching loadHealthData semantics', async () => {
@@ -245,21 +246,38 @@ describe('trailing averages with under 12 months of history', () => {
     await db.execute("INSERT INTO accounts (id, name, type, subtype, excluded) VALUES ('chk', 'chk', 'depository', 'checking', 0)");
   });
 
-  it.each([
-    ['2022-01-03', '2022-01', 100],                       // 3 days: floored at 1 month
-    ['2022-01-31', '2022-01', 100],                       // 1 month
-    ['2022-02-14', '2022-02', 200 / (1 + 14 / (365 / 12))], // part month
-    ['2022-06-30', '2022-06', 100],                       // 6 months
-    ['2022-12-31', '2022-12', 100],                       // 12 months
-    ['2023-06-30', '2023-06', 100],                       // capped at 12
-  ])('as of %s (%s) averages over the months of data', async (asOf, period, expected) => {
+  const monthly = async () => {
     for (let i = 0; i < 18; i++) {
       await tx(new Date(Date.UTC(2022, i, 1)).toISOString().slice(0, 10), 100);
     }
+  };
+
+  it.each([
+    ['2022-06-30', '2022-06'], // 6 months
+    ['2022-09-15', '2022-09'], // part month
+    ['2022-12-31', '2022-12'], // 12 months
+    ['2023-06-30', '2023-06'], // capped at 12
+  ])('as of %s (%s) averages over the months of data', async (asOf, period) => {
+    await monthly();
     await bal(asOf);
     const [row] = await getHealthHistory('month');
     expect(row.period).toBe(period);
-    expect(row.avgMonthlyExpenses).toBeCloseTo(expected, 6);
+    const spent = asOf === '2022-09-15' ? 900 / (8 + 15 / (365 / 12)) : 100;
+    expect(row.avgMonthlyExpenses).toBeCloseTo(spent, 6);
+  });
+
+  it('starts history at the first period with 6 months of data, before applying periods', async () => {
+    await monthly();
+    for (const d of ['2022-01-31', '2022-05-31', '2022-06-30', '2022-07-31']) await bal(d);
+    expect((await getHealthHistory('month')).map((r) => r.period)).toEqual(['2022-06', '2022-07']);
+    expect((await getHealthHistory('month', 1)).map((r) => r.period)).toEqual(['2022-07']);
+    expect((await getHealthHistory('month', 3)).map((r) => r.period)).toEqual(['2022-06', '2022-07']);
+  });
+
+  it('omits a period one day short of 6 months', async () => {
+    await monthly();
+    await bal('2022-06-29');
+    expect(await getHealthHistory('month')).toEqual([]);
   });
 
   it('does not count pending, ignored, Transfer or hidden rows as the start of history', async () => {
@@ -270,8 +288,7 @@ describe('trailing averages with under 12 months of history', () => {
     await tx('2020-01-01', 5, { category: 'Hidden' });
     await tx('2022-01-01', 100);
     await bal('2022-01-31');
-    const [row] = await getHealthHistory('month');
-    expect(row.avgMonthlyExpenses).toBeCloseTo(100, 6);
+    expect(await getHealthHistory('month')).toEqual([]);
   });
 
   it('live snapshot uses a few days of data as one month', async () => {
@@ -280,25 +297,23 @@ describe('trailing averages with under 12 months of history', () => {
   });
 
   it('live snapshot and history agree on a partial window', async () => {
-    await tx(daysAgo(100), 900);
+    await tx(daysAgo(250), 900);
     await tx(daysAgo(10), -3000, { category: 'Income' });
     await bal(today());
     const live = await loadHealthData();
     const [row] = await getHealthHistory('month');
-    expect(live.avgMonthlyExpenses).toBeGreaterThan(900 / 4);
-    expect(live.avgMonthlyExpenses).toBeLessThan(900 / 3);
+    expect(live.avgMonthlyExpenses).toBeGreaterThan(900 / 9);
+    expect(live.avgMonthlyExpenses).toBeLessThan(900 / 8);
     expect(row.avgMonthlyExpenses).toBeCloseTo(live.avgMonthlyExpenses, 6);
     expect(row.monthlyIncome).toBeCloseTo(live.monthlyIncome, 6);
     expect(row.monthlySavings).toBeCloseTo(live.monthlySavings, 6);
   });
 
-  it('reports zeros, not a divide-by-zero, with no transactions', async () => {
+  it('with no transactions: zero live averages (no divide-by-zero) and empty history', async () => {
     await bal(today());
     const live = await loadHealthData();
-    const [row] = await getHealthHistory('month');
-    for (const r of [live, row]) {
-      expect([r.avgMonthlyExpenses, r.monthlyIncome, r.monthlySavings]).toEqual([0, 0, 0]);
-    }
+    expect([live.avgMonthlyExpenses, live.monthlyIncome, live.monthlySavings]).toEqual([0, 0, 0]);
+    expect(await getHealthHistory('month')).toEqual([]);
   });
 });
 

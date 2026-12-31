@@ -165,11 +165,11 @@ Displays a full financial picture across four sections:
 | `r` | Reset selected dial to default |
 | `t` | History view (`t` or `Esc` to close) |
 
-**Dials:** Monthly spending (±$100, default = avg past 12 months), Monthly savings (±$100, default = avg surplus), Pretax savings (±$100, default $0), Withdrawal rate (±0.5%, default = 4%), Growth rate (±1%, default = 7%).
+**Dials:** Monthly spending (±$100, default = average over up to 12 months of available data), Monthly savings (±$100, default = average surplus over the same months), Pretax savings (±$100, default $0), Withdrawal rate (±0.5%, default = 4%), Growth rate (±1%, default = 7%).
 
 **Pretax savings** is for 401k/HSA contributions that never show up in transactions. It is added to income when computing the savings rate (the take-home rate is shown alongside) and to savings when estimating years to FIRE. Unlike the other dials it is saved (settings key `pretax_monthly`) and survives restarts.
 
-**History** charts one metric per period, newest at the bottom: `← →` switches metric (savings rate, cash runway, liquid runway, debt payoff, retirement balance, years to FIRE, Coast FIRE), `↑ ↓` scrolls, `r` cycles the range (Week / Month / Quarter / Year). Years to FIRE and Coast FIRE apply today's growth and withdrawal assumptions to each period's past balance.
+**History** charts one metric per period, newest at the bottom: `← →` switches metric (savings rate, cash runway, liquid runway, debt payoff, retirement balance, years to FIRE, Coast FIRE), `↑ ↓` scrolls, `r` cycles the range (Week / Month / Quarter / Year). Years to FIRE and Coast FIRE apply today's growth and withdrawal assumptions to each period's past balance. History starts once there are 6 months of transactions.
 
 Liquid assets = cash + brokerage (excludes 401k, IRA, pension).
 

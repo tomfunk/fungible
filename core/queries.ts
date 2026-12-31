@@ -49,23 +49,36 @@ const AVERAGED_TXNS_SQL = `pending = 0 AND ignored = 0
         AND category != 'Transfer'`;
 
 /**
- * Months of transaction data behind `asOfExpr`, the divisor for the trailing
- * averages: whole calendar months from the earliest averaged transaction
- * through asOf (inclusive), plus leftover days / (365/12), clamped to [1, 12].
- * So 1 Jan..31 Jan is 1, 1 Jan..30 Jun is 6, and a few days of data is 1.
- * No transactions gives 12 (the sums are 0 anyway).
+ * Months of transaction data behind `asOfExpr`: whole calendar months from the
+ * earliest averaged transaction through asOf (inclusive), plus leftover days /
+ * (365/12). 1 Jan..31 Jan is 1, 1 Jan..30 Jun is 6. NULL with no transactions.
  */
-const dataMonthsSql = (asOfExpr: string) => `(
-  SELECT COALESCE(MIN(12.0, MAX(1.0,
+const rawDataMonthsSql = (asOfExpr: string) => `(
+  SELECT
     (strftime('%Y', nxt) - strftime('%Y', first)) * 12
     + (strftime('%m', nxt) - strftime('%m', first))
-    + (strftime('%d', nxt) - strftime('%d', first)) / (365.0 / 12))), 12.0)
+    + (strftime('%d', nxt) - strftime('%d', first)) / (365.0 / 12)
   FROM (
     SELECT date(${asOfExpr}, '+1 day') AS nxt, MIN(date) AS first
     FROM transactions
     WHERE ${AVERAGED_TXNS_SQL}
   )
 )`;
+
+/**
+ * The divisor for the trailing averages: rawDataMonthsSql clamped to [1, 12],
+ * so a few days of data counts as 1. No transactions gives 12 (the sums are 0
+ * anyway).
+ */
+const dataMonthsSql = (asOfExpr: string) =>
+  `COALESCE(MIN(12.0, MAX(1.0, ${rawDataMonthsSql(asOfExpr)})), 12.0)`;
+
+/** Unclamped months of transaction data as of a date; null with no transactions. */
+export async function getMonthsOfDataAsOf(asOf: string): Promise<number | null> {
+  const result = await db.execute({ sql: `SELECT ${rawDataMonthsSql('?1')} AS months`, args: [asOf] });
+  const { months } = result.rows[0] as unknown as { months: number | null };
+  return months === null ? null : Number(months);
+}
 
 /**
  * Trailing-12-month income / expense / savings averages, netted per category by

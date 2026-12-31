@@ -375,7 +375,7 @@ export function Health({ onNavigate, isActive, showHints }: { onNavigate: (s: Sc
             <Text dimColor>Using today's growth/withdrawal-rate assumptions applied to past balances.</Text>
           )}
           {historyPoints.length === 0 ? (
-            <Box marginTop={1}><Text dimColor>No balance history yet.</Text></Box>
+            <Box marginTop={1}><Text dimColor>History starts after 6 months of transactions.</Text></Box>
           ) : (
             <Box flexDirection="column" marginTop={1}>
               {visibleHistory.map((p, i) => {
