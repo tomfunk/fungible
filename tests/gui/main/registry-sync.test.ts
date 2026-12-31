@@ -52,11 +52,13 @@ describe('sync.syncAll status recording', () => {
     expect(await sync.getStatus()).toEqual([{ itemId: 'i1', error: 'login required' }]);
   });
 
-  it('an empty itemIds array is a whole-DB sync (replaces everything)', async () => {
+  // core's syncAll syncs nothing for an empty list, so nothing was attempted
+  // and no badge has been earned the right to clear.
+  it('an empty itemIds array leaves every recorded failure alone', async () => {
     setSyncResult([res('i2', 'old')]);
-    syncAllMock.mockResolvedValue([res('i1')]);
+    syncAllMock.mockResolvedValue([]);
     await sync.syncAll(false, []);
-    expect(getSyncFailures()).toEqual([]);
+    expect(getSyncFailures()).toEqual([{ itemId: 'i2', error: 'old' }]);
   });
 
   it('scoped run keeps other items\' failures and replaces the attempted one', async () => {

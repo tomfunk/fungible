@@ -4,6 +4,18 @@ import React from 'react';
 import { cleanup, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+// Recharts' ResponsiveContainer renders nothing at jsdom's zero size; give the
+// chart a fixed one so its points are really drawn.
+vi.mock('recharts', async (importActual) => {
+  const actual = await importActual<typeof import('recharts')>();
+  const { cloneElement } = await import('react');
+  return {
+    ...actual,
+    ResponsiveContainer: ({ children }: { children: React.ReactElement<{ width: number; height: number }> }) =>
+      cloneElement(children, { width: 600, height: 260 }),
+  };
+});
+
 vi.mock('../../core/db.js', async () => {
   const { makeTestDb } = await import('../helpers/makeTestDb.js');
   return { db: await makeTestDb() };
@@ -132,7 +144,39 @@ describe('GUI Health', () => {
     expect(Number(after)).toBe(Number(before) + 1);
   });
 
+  it('says when History starts if there are under 6 months of transactions', async () => {
+    renderScreen(<Health />);
+    await waitFor(() => expect(screen.getByText('History starts after 6 months of transactions.')).toBeTruthy());
+    expect(screen.getByText('History')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cash Runway' })).toBeNull();
+  });
+
+  it('does not show the History start message while history is still loading', async () => {
+    const bridge = (window as unknown as { __bridge: { call: (ns: string, fn: string, args: unknown[]) => Promise<unknown> } }).__bridge;
+    const call = bridge.call;
+    bridge.call = (ns, fn, args) => (fn === 'getHealthHistory' ? new Promise(() => {}) : call(ns, fn, args));
+    renderScreen(<Health />);
+    await waitFor(() => expect(screen.getByText('Cash Flow')).toBeTruthy());
+    expect(screen.queryByText('History')).toBeNull();
+    expect(screen.queryByText(/History starts after/)).toBeNull();
+  });
+
   describe('History', () => {
+    // History needs 6+ months of transactions behind a period.
+    beforeEach(async () => {
+      await db.execute(`INSERT INTO transactions (id, account_id, date, name, amount, category, pending, ignored)
+        VALUES ('tx-old', 'test-checking', '2025-01-01', 'Direct Deposit', -3500.00, 'Income', 0, 0)`);
+    });
+
+    const dots = () => document.querySelectorAll('.recharts-line-dot');
+
+    // Recharts draws a lone point even with dot={false}; pin that, since there
+    // is no line segment to show it otherwise.
+    it('draws a dot when history has exactly one point', async () => {
+      renderScreen(<Health />);
+      await waitFor(() => expect(dots()).toHaveLength(1), { timeout: 4000 });
+    });
+
     it('renders a History section with range and metric pills, defaulting to Savings Rate', async () => {
       renderScreen(<Health />);
       await waitFor(() => expect(screen.getByText('History')).toBeTruthy());
@@ -178,11 +222,11 @@ describe('GUI Health', () => {
       expect(screen.getByRole('button', { name: 'Month' }).getAttribute('aria-pressed')).toBe('false');
     });
 
-    it('omits the History section when there is no balance history', async () => {
+    it('shows the start message and no chart controls when there is no balance history', async () => {
       await db.execute('DELETE FROM balance_history');
       renderScreen(<Health />);
-      await waitFor(() => expect(screen.getByText('Cash Flow')).toBeTruthy());
-      expect(screen.queryByText('History')).toBeNull();
+      await waitFor(() => expect(screen.getByText('History starts after 6 months of transactions.')).toBeTruthy());
+      expect(screen.queryByRole('button', { name: 'Month' })).toBeNull();
     });
 
     it('renders above the Assumptions panel, not below it', async () => {

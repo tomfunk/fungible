@@ -352,6 +352,15 @@ export function Health() {
         </section>
       </div>
 
+      {history && history.length === 0 && (
+        <section className={styles.panel}>
+          <div className="sectionHead">
+            <span className="sectionLabel">History</span>
+          </div>
+          <p className="dim">History starts after 6 months of transactions.</p>
+        </section>
+      )}
+
       {history && history.length > 0 && (
         <section className={styles.panel}>
           <div className="sectionHead">

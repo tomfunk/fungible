@@ -28,7 +28,7 @@ On releases up to v1.8.0 the macOS app shipped unsigned, so Gatekeeper rejected 
 
 ### From source
 
-Requires Node.js 22+.
+Requires Node.js 22.12+.
 
 ```bash
 git clone https://github.com/tomfunk/fungible

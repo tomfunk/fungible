@@ -45,6 +45,7 @@ import {
   addTransaction,
 } from '../../core/transactions.js';
 import { exportTransactionsCsv } from '../../core/export.js';
+import { getTransactionDetail } from '../../core/transaction-detail.js';
 import {
   getTagOptions,
   getTransactionTagIds,
@@ -58,6 +59,7 @@ import {
 } from '../../core/tags.js';
 import { countPatternMatches } from '../../core/rule-utils.js';
 import { countTagRuleMatches } from '../../core/tag-rules.js';
+import { getSheetSources, createSheetAccount, setSheetLink, clearSheetLink, syncSheets } from '../../core/sheets.js';
 import {
   getUncategorizedCount as getTotalUncategorizedCount,
   deleteCategoryRule,
@@ -143,6 +145,7 @@ export const registry = {
     getImportTargets,
     getAllTags,
     getTagSummary,
+    getTransactionDetail,
   },
   transactions: {
     setTransactionCategory,
@@ -233,6 +236,20 @@ export const registry = {
     previewBalanceImport,
     commitBalanceImport,
   },
+  // Wrapped so the fetch these take for tests isn't part of the IPC surface.
+  sheets: {
+    getSheetSources,
+    createSheetAccount: (name: string, url: string) => createSheetAccount(name, url),
+    setSheetLink: (accountId: string, url: string) => setSheetLink(accountId, url),
+    clearSheetLink,
+    // A scoped run (a just-linked sheet) records its outcome like any scoped
+    // sync, so a failure badges that account's row and a success clears it.
+    syncSheets: async (force?: boolean, accountIds?: string[]) => {
+      const results = await syncSheets(force, accountIds);
+      if (accountIds && accountIds.length > 0) mergeSyncResult(results, accountIds);
+      return results;
+    },
+  },
   profile: {
     loadProfile,
     saveProfile,
@@ -269,9 +286,10 @@ export const registry = {
       const results = await syncAll(force, itemIds);
       // A scoped run only speaks for the items it attempted — merge, so an
       // institution this run never touched keeps its failure badge. Only a
-      // whole-DB sync has earned the right to clear everything.
-      if (itemIds && itemIds.length > 0) mergeSyncResult(results, itemIds);
-      else setSyncResult(results);
+      // whole-DB sync has earned the right to clear everything. An empty list
+      // syncs nothing in core, so it leaves the store alone.
+      if (!itemIds) setSyncResult(results);
+      else if (itemIds.length > 0) mergeSyncResult(results, itemIds);
       return results;
     }),
     // Delete one item's cursor and resync it, so Plaid resends its full history.

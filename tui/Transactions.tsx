@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, useStdout } from 'ink';
 import { writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import {
 } from '../core/tags.js';
 import { countPatternMatches } from '../core/rule-utils.js';
 import { getTransactions, getAllCategories, getAllRules, getDataBounds, getLastSyncedAt, getLinkedAccounts, type TxRow, type SortMode, type LinkedAccount } from '../core/queries.js';
+import { getTransactionDetail, type TransactionDetail } from '../core/transaction-detail.js';
 import { isFilterActive, filterSummary } from '../core/filters.js';
 import type { Screen, TxFilter } from './App.js';
 import { useFilter } from './FilterContext.js';
@@ -28,7 +29,7 @@ import { handleNavKey } from './nav.js';
 import { Divider, padTruncate } from './fmt.js';
 import { fmtTimeAgo, fmtTxAmount } from '../core/fmt.js';
 import { useTerminalWidth, MONTHS, C_POSITIVE, C_WARNING, C_MANUAL, C_ACCENT } from './ui.js';
-import { ModalPanel, usePagination, TextInput, SelectableRow, useStatusMessage, PageHeader, SearchBar, EditTextField, EditToggleField } from './components/index.js';
+import { ModalPanel, usePagination, TextInput, SelectableRow, useStatusMessage, PageHeader, SearchBar, EditTextField, EditToggleField, TransactionDetailLines } from './components/index.js';
 import { useRefreshKey } from './RefreshContext.js';
 import { useSetTyping } from './TypingContext.js';
 import { useLoadError, LoadError } from './useLoadError.js';
@@ -45,6 +46,9 @@ type AddField = 'date' | 'name' | 'amount' | 'type' | 'account' | 'category';
 
 /** Reattributed dates are always stored as ISO YYYY-MM-DD; reject anything else before calling core. */
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Shown ahead of a pending row's description, inside the description column. */
+const PENDING_LABEL = 'pending ';
 
 const SORT_CYCLE: SortMode[] = ['date-desc', 'date-asc', 'name-asc', 'name-desc', 'amount-desc', 'amount-asc', 'category-asc', 'category-desc'];
 
@@ -72,6 +76,14 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
   // Edit panel state
   const [editField, setEditField] = useState<EditField>('name');
   const [editName, setEditName] = useState('');
+  // Read-only provenance for the row being edited, keyed by id so a late
+  // load for a previous row can never paint under a different one. detail
+  // null = load failed/not found; no entry = still loading.
+  const [editDetail, setEditDetail] = useState<{ id: string; detail: TransactionDetail | null } | null>(null);
+  const { stdout } = useStdout();
+  // Drop the blank rows between edit fields on short terminals so the extra
+  // detail lines don't push the hint line off-screen. Unknown rows (tests) = tall.
+  const compactEdit = (stdout?.rows ?? 99) < 30;
   const [editDate, setEditDate] = useState('');
   const [editCatCursor, setEditCatCursor] = useState(0);
   const [editPattern, setEditPattern] = useState('');
@@ -151,6 +163,7 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
       || (mode === 'add' && (addField === 'name' || addField === 'date' || addField === 'amount'));
     setTyping(isTextInput);
   }, [mode, editField, addField]);
+  useEffect(() => { if (mode !== 'edit') setEditDetail(null); }, [mode]);
 
   const selected = txs[cursor];
 
@@ -160,6 +173,10 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
 
   function openEdit() {
     if (!selected) return;
+    const txId = selected.id;
+    setEditDetail(null);
+    // Never rejects: editing must not depend on the detail load.
+    void track(getTransactionDetail(txId).catch(() => null)).then((d) => setEditDetail({ id: txId, detail: d }));
     void track(getAllCategories()).then((cats) => {
       setCategories(cats);
       setEditName('');
@@ -882,6 +899,9 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
         // independent below — it's a separate signal (money in vs. out) worth
         // keeping even on a manual row.
         const isManualRow = tx.source === 'manual';
+        // Pending rows are listed here but left out of every summary total, so
+        // label them; otherwise the list and the dashboard silently disagree.
+        const isPending = !!tx.pending;
         const hasTags = !!tx.tag_names;
         return (
           <Box key={tx.id} flexDirection="column">
@@ -889,7 +909,10 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
               <Text color={isManualRow ? C_MANUAL : isSelected ? C_ACCENT : undefined} dimColor={isIgnored && !isSelected}>
                 {tx.date}{tx.original_date ? <Text color={C_MANUAL}>*</Text> : null}
               </Text>
-              <Text color={isManualRow ? C_MANUAL : undefined} dimColor={isIgnored}>{padTruncate(tx.display_name ?? tx.merchant_name ?? tx.name, descW)}</Text>
+              <Text color={isManualRow ? C_MANUAL : undefined} dimColor={isIgnored}>
+                {isPending ? <Text color={C_WARNING}>{PENDING_LABEL}</Text> : null}
+                {padTruncate(tx.display_name ?? tx.merchant_name ?? tx.name, isPending ? descW - PENDING_LABEL.length : descW)}
+              </Text>
               <Text color={isIgnored ? undefined : tx.amount < 0 ? C_POSITIVE : undefined} dimColor={isIgnored}>
                 {fmtTxAmount(tx.amount).padStart(10)}
               </Text>
@@ -986,9 +1009,11 @@ export function Transactions({ onNavigate, initialFilter, isActive, showHints }:
 
       {mode === 'edit' && selected && (
         <ModalPanel borderColor={editPattern.trim() ? C_MANUAL : undefined}>
-          <Text bold>Edit  <Text dimColor>{selected.name}</Text></Text>
+          <Text bold>Edit  <Text dimColor>{selected.display_name ?? selected.merchant_name ?? selected.name}</Text></Text>
 
-          <Box marginTop={1} flexDirection="column" gap={1}>
+          <TransactionDetailLines detail={editDetail && editDetail.id === selected.id ? editDetail.detail : undefined} />
+
+          <Box marginTop={1} flexDirection="column" gap={compactEdit ? 0 : 1}>
             <EditTextField label="Name" labelWidth={12} active={editField === 'name'} value={editName} color={C_WARNING} placeholder="type new name…" emptyText="(unchanged)" />
             <EditToggleField label="Category" labelWidth={12} active={editField === 'category'} value={categories[editCatCursor] ?? '—'} />
             <EditTextField label="Date" labelWidth={12} active={editField === 'date'} value={editDate} color={C_WARNING} placeholder="YYYY-MM-DD" emptyText="—" />

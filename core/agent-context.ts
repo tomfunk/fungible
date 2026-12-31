@@ -310,7 +310,8 @@ export const APP_CONTEXT = `
 - FIRE Number = (avg monthly expenses × 12) / withdrawal_rate
 - Progress = net_worth / fire_number
 - Uses compound growth simulation month-by-month to estimate years to FIRE.
-- Defaults: 4% withdrawal rate, 7% annual growth, last-12-months avg for spending and savings.
+- Defaults: 4% withdrawal rate, 7% annual growth, last-12-months avg for spending and savings (over the months of
+  data available, minimum 1, when history is shorter).
 
 ## Runway
 - Cash runway: depository balance / avg monthly expenses

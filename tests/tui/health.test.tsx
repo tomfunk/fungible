@@ -73,6 +73,13 @@ describe('Health', () => {
   // period-bucketed bar/value list pattern). Esc (or 't' again) closes it,
   // going straight back to the Snapshot view.
 
+  // History omits periods with under 6 months of transaction data behind them,
+  // and the seed starts in 2026, so tests that expect rows need an older one.
+  async function seedOldTransaction() {
+    await db.execute(`INSERT INTO transactions (id, account_id, date, name, amount, category, pending, ignored)
+                       VALUES ('test-old-txn', 'test-checking', '2025-01-01', 'Old Purchase', 10.00, 'FOOD_AND_DRINK', 0, 0)`);
+  }
+
   it("'t' opens the full History view directly (metric header, range tabs)", async () => {
     const r = health();
     await waitFor(() => expect(frame(r)).toContain('ASSUMPTIONS'));
@@ -129,6 +136,7 @@ describe('Health', () => {
   });
 
   it('[r] cycles the range, changing how periods are labeled', async () => {
+    await seedOldTransaction();
     const r = health();
     await waitFor(() => expect(frame(r)).toContain('ASSUMPTIONS'));
     r.stdin.write('t');
@@ -138,6 +146,7 @@ describe('Health', () => {
   });
 
   it('renders a row per balance-history period once more than one exists', async () => {
+    await seedOldTransaction();
     await db.execute("INSERT INTO balance_history (account_id, balance, date) VALUES ('test-checking', 4500.00, '2026-04-20')");
     const r = health();
     await waitFor(() => expect(frame(r)).toContain('ASSUMPTIONS'));
@@ -150,6 +159,7 @@ describe('Health', () => {
   });
 
   it('charts a raw retirement balance (fmtCompact, not runway/FIRE math)', async () => {
+    await seedOldTransaction();
     await db.execute(`INSERT INTO accounts (id, name, type, subtype, institution_name, mask)
                        VALUES ('test-401k', 'Test 401k', 'investment', '401k', 'Test Bank', '0003')`);
     await db.execute("INSERT INTO balance_history (account_id, balance, date) VALUES ('test-401k', 50000.00, '2026-05-20')");
@@ -162,11 +172,10 @@ describe('Health', () => {
     await waitFor(() => expect(frame(r)).toContain('$50.0K'));
   });
 
-  it('shows a fallback message when there is no balance history', async () => {
-    await db.execute('DELETE FROM balance_history');
-    const r = health();
+  it('explains the 6-month minimum when balances exist but transactions are too recent', async () => {
+    const r = health(); // seed has balances, but transactions only from 2026
     await waitFor(() => expect(frame(r)).toContain('ASSUMPTIONS'));
     r.stdin.write('t');
-    await waitFor(() => expect(frame(r)).toContain('No balance history yet.'));
+    await waitFor(() => expect(frame(r)).toContain('History starts after 6 months of transactions.'));
   });
 });

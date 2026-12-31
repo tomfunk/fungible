@@ -43,6 +43,43 @@ function summarizeBuckets(rows: { category: string; outflow: number; inflow: num
   return { income, expenses, net: income - expenses, byCategory };
 }
 
+/** The transactions the trailing-12mo averages are built from. */
+const AVERAGED_TXNS_SQL = `pending = 0 AND ignored = 0
+        AND category NOT IN (SELECT category FROM hidden_categories)
+        AND category != 'Transfer'`;
+
+/**
+ * Months of transaction data behind `asOfExpr`: whole calendar months from the
+ * earliest averaged transaction through asOf (inclusive), plus leftover days /
+ * (365/12). 1 Jan..31 Jan is 1, 1 Jan..30 Jun is 6. NULL with no transactions.
+ */
+const rawDataMonthsSql = (asOfExpr: string) => `(
+  SELECT
+    (strftime('%Y', nxt) - strftime('%Y', first)) * 12
+    + (strftime('%m', nxt) - strftime('%m', first))
+    + (strftime('%d', nxt) - strftime('%d', first)) / (365.0 / 12)
+  FROM (
+    SELECT date(${asOfExpr}, '+1 day') AS nxt, MIN(date) AS first
+    FROM transactions
+    WHERE ${AVERAGED_TXNS_SQL}
+  )
+)`;
+
+/**
+ * The divisor for the trailing averages: rawDataMonthsSql clamped to [1, 12],
+ * so a few days of data counts as 1. No transactions gives 12 (the sums are 0
+ * anyway).
+ */
+const dataMonthsSql = (asOfExpr: string) =>
+  `COALESCE(MIN(12.0, MAX(1.0, ${rawDataMonthsSql(asOfExpr)})), 12.0)`;
+
+/** Unclamped months of transaction data as of a date; null with no transactions. */
+export async function getMonthsOfDataAsOf(asOf: string): Promise<number | null> {
+  const result = await db.execute({ sql: `SELECT ${rawDataMonthsSql('?1')} AS months`, args: [asOf] });
+  const { months } = result.rows[0] as unknown as { months: number | null };
+  return months === null ? null : Number(months);
+}
+
 /**
  * Trailing-12-month income / expense / savings averages, netted per category by
  * the same rule as summarizeBuckets: a reimbursement sitting inside an expense
@@ -50,14 +87,17 @@ function summarizeBuckets(rows: { category: string; outflow: number; inflow: num
  * income at once. Summing raw outflows here would overstate avg_expenses, which
  * feeds runway, the FIRE number, and years-to-FIRE.
  *
+ * With less than 12 months of history the sums are divided by the months of
+ * data there actually are (dataMonthsSql), not by 12.
+ *
  * Shared by loadHealthData (TUI/GUI Health tab) and getFinancialHealth (agent),
  * which must not drift apart.
  */
 export const TRAILING_12MO_AVERAGES_SQL = `
   SELECT
-    COALESCE(SUM(spend), 0) / 12.0            AS avg_expenses,
-    COALESCE(SUM(inc), 0) / 12.0              AS avg_income,
-    COALESCE(SUM(inc) - SUM(spend), 0) / 12.0 AS avg_savings
+    COALESCE(SUM(spend), 0) / ${dataMonthsSql(`date('now')`)}            AS avg_expenses,
+    COALESCE(SUM(inc), 0) / ${dataMonthsSql(`date('now')`)}              AS avg_income,
+    COALESCE(SUM(inc) - SUM(spend), 0) / ${dataMonthsSql(`date('now')`)} AS avg_savings
   FROM (
     SELECT
       CASE WHEN category = '${UNCATEGORIZED}' THEN outflow
@@ -70,9 +110,7 @@ export const TRAILING_12MO_AVERAGES_SQL = `
         SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS inflow
       FROM transactions
       WHERE date >= date('now', '-12 months')
-        AND pending = 0 AND ignored = 0
-        AND category NOT IN (SELECT category FROM hidden_categories)
-        AND category != 'Transfer'
+        AND ${AVERAGED_TXNS_SQL}
       GROUP BY category
     )
   )
@@ -88,8 +126,7 @@ export const TRAILING_12MO_AVERAGES_SQL = `
  * query, because the outflow>inflow netting is applied over the whole
  * 12-month window per category, not per month (flooring at 0 per month would
  * lose cross-month refund/reimbursement offsetting the whole-window version
- * captures). TRAILING_12MO_AVERAGES_SQL / getTrailing12moAverages() are left
- * untouched -- this is purely additive.
+ * captures). The divisor is the same dataMonthsSql rule as the live query.
  */
 export async function getTrailing12moTotalsAsOf(
   asOf: string,
@@ -97,9 +134,9 @@ export async function getTrailing12moTotalsAsOf(
   const result = await db.execute({
     sql: `
       SELECT
-        COALESCE(SUM(spend), 0) / 12.0            AS avg_expenses,
-        COALESCE(SUM(inc), 0) / 12.0              AS avg_income,
-        COALESCE(SUM(inc) - SUM(spend), 0) / 12.0 AS avg_savings
+        COALESCE(SUM(spend), 0) / ${dataMonthsSql('?1')}            AS avg_expenses,
+        COALESCE(SUM(inc), 0) / ${dataMonthsSql('?1')}              AS avg_income,
+        COALESCE(SUM(inc) - SUM(spend), 0) / ${dataMonthsSql('?1')} AS avg_savings
       FROM (
         SELECT
           CASE WHEN category = '${UNCATEGORIZED}' THEN outflow
@@ -111,16 +148,14 @@ export async function getTrailing12moTotalsAsOf(
             SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END)  AS outflow,
             SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS inflow
           FROM transactions
-          WHERE date >= date(?, '-12 months')
-            AND date <= ?
-            AND pending = 0 AND ignored = 0
-            AND category NOT IN (SELECT category FROM hidden_categories)
-            AND category != 'Transfer'
+          WHERE date >= date(?1, '-12 months')
+            AND date <= ?1
+            AND ${AVERAGED_TXNS_SQL}
           GROUP BY category
         )
       )
     `,
-    args: [asOf, asOf],
+    args: [asOf],
   });
   const row = result.rows[0] as unknown as { avg_expenses: number; avg_income: number; avg_savings: number };
   return {
@@ -245,7 +280,7 @@ export async function getDataBounds(): Promise<{ minDate: string; maxDate: strin
   return { minDate: row?.minDate ?? '2000-01-01', maxDate: row?.maxDate ?? '2099-12-31' };
 }
 
-export type AccountRow = { id: string; name: string; subtype: string | null; spending: number; income: number };
+export type AccountRow = { id: string; name: string; nickname: string | null; subtype: string | null; spending: number; income: number };
 
 // Per-account spending/income. Honors the shared filter's other dimensions
 // (categories/owners/tags) but ignores its own accounts dimension — the view
@@ -255,7 +290,7 @@ export type AccountRow = { id: string; name: string; subtype: string | null; spe
 export async function getAccountRows(from: string, to: string, filter?: Filter): Promise<AccountRow[]> {
   const f = buildFilterClause({ ...filter, accounts: undefined }, 't');
   const result = await db.execute({
-    sql: `SELECT a.id, a.name, a.subtype,
+    sql: `SELECT a.id, a.name, a.nickname, a.subtype,
             COALESCE(SUM(CASE WHEN t.amount > 0 AND t.date >= ? AND t.date <= ?
                               AND t.pending = 0 AND t.ignored = 0
                               AND t.category != 'Transfer' THEN t.amount ELSE 0 END), 0) as spending,
@@ -264,7 +299,7 @@ export async function getAccountRows(from: string, to: string, filter?: Filter):
                                AND t.category != 'Transfer' THEN t.amount ELSE 0 END), 0) as income
           FROM accounts a
           LEFT JOIN transactions t ON t.account_id = a.id${f.clause}
-          GROUP BY a.id, a.name, a.subtype
+          GROUP BY a.id, a.name, a.nickname, a.subtype
           ORDER BY CASE a.type WHEN 'depository' THEN 0 WHEN 'investment' THEN 1 ELSE 2 END, spending DESC`,
     args: [from, to, from, to, ...f.args],
   });
@@ -658,6 +693,10 @@ export type TxRow = {
   // is reattributed to another period; NULL unless `date` has been overridden.
   // UI uses it to show "reattributed from X" and offer restore-to-posting-date.
   original_date: string | null;
+  // 1 while the bank still reports the transaction as pending. Every summary
+  // total (dashboard, trends, health) leaves pending rows out, but this list
+  // shows them, so the UI marks them to explain why the two can disagree.
+  pending: number;
 };
 
 function buildSearchRe(search: string): RegExp {
@@ -746,7 +785,7 @@ export async function getTransactions(filters: {
 
   const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
   const result = await db.execute({
-    sql: `SELECT t.id, t.date, t.original_date, t.name, t.display_name, t.merchant_name, t.amount, t.category, t.manual_category, t.ignored, t.source,
+    sql: `SELECT t.id, t.date, t.original_date, t.name, t.display_name, t.merchant_name, t.amount, t.category, t.manual_category, t.ignored, t.pending, t.source,
             (SELECT GROUP_CONCAT(tg2.name, ', ') FROM transaction_tags tt2 JOIN tags tg2 ON tg2.id = tt2.tag_id WHERE tt2.transaction_id = t.id) as tag_names
           FROM transactions t ${where}
           ORDER BY ${SORT_ORDER_BY[sort]}

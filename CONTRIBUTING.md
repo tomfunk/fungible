@@ -4,7 +4,7 @@ Thanks for your interest in contributing. This document covers how to get set up
 
 ## Setup
 
-Requires Node.js 22+.
+Requires Node.js 22.12+.
 
 ```bash
 git clone https://github.com/tomfunk/fungible
