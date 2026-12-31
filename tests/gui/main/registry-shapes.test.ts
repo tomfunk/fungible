@@ -153,6 +153,8 @@ describe('health.getHealthHistory periods', () => {
     for (const [d, b] of [['2025-01-15', 100], ['2025-02-15', 200], ['2025-03-15', 300]] as const) {
       await db.execute({ sql: 'INSERT INTO balance_history (account_id, balance, date) VALUES (?,?,?)', args: ['chk', b, d] });
     }
+    // History needs 6+ months of transactions behind a period.
+    await db.execute("INSERT INTO transactions (id, account_id, date, name, amount, category, pending, ignored) VALUES ('t-old', 'chk', '2024-01-01', 'Pay', -100, 'Income', 0, 0)");
   });
   const hist = registry.health.getHealthHistory;
 

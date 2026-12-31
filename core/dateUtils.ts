@@ -14,7 +14,7 @@ export const RANGE_LABELS: Record<Range, string> = {
 // the data instead of hardcoding wording, so the two never drift apart in name.
 export type MetricBasis = 'trailing-365d' | 'calendar-12mo';
 export const BASIS_LABEL: Record<MetricBasis, string> = {
-  'trailing-365d': 'trailing 12mo',
+  'trailing-365d': 'trailing up to 12mo',
   'calendar-12mo': '12 complete periods',
 };
 
