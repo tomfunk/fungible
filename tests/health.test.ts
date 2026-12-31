@@ -186,19 +186,21 @@ describe('getHealthHistory', () => {
 
     // January only sees the Jan 5/10 transactions (asOf = 2025-01-15).
     expect(jan.asOf).toBe('2025-01-15');
-    expect(jan.monthlyIncome).toBeCloseTo(3000 / 12);
-    expect(jan.avgMonthlyExpenses).toBeCloseTo(500 / 12);
+    expect(jan.monthlyIncome).toBeCloseTo(3000);
+    expect(jan.avgMonthlyExpenses).toBeCloseTo(500);
 
     // February additionally sees the Feb 5/10 transactions.
     expect(feb.asOf).toBe('2025-02-15');
-    expect(feb.monthlyIncome).toBeCloseTo(6000 / 12);
-    expect(feb.avgMonthlyExpenses).toBeCloseTo(1100 / 12);
+    const febMonths = 1 + 11 / (365 / 12); // Jan 5 .. Feb 15
+    expect(feb.monthlyIncome).toBeCloseTo(6000 / febMonths);
+    expect(feb.avgMonthlyExpenses).toBeCloseTo(1100 / febMonths);
 
     // March sees all six.
     expect(mar.asOf).toBe('2025-03-15');
-    expect(mar.monthlyIncome).toBeCloseTo(9000 / 12);
-    expect(mar.avgMonthlyExpenses).toBeCloseTo(1800 / 12);
-    expect(mar.monthlySavings).toBeCloseTo(9000 / 12 - 1800 / 12);
+    const marMonths = 2 + 11 / (365 / 12); // Jan 5 .. Mar 15
+    expect(mar.monthlyIncome).toBeCloseTo(9000 / marMonths);
+    expect(mar.avgMonthlyExpenses).toBeCloseTo(1800 / marMonths);
+    expect(mar.monthlySavings).toBeCloseTo((9000 - 1800) / marMonths);
   });
 
   it('carries the balance-history snapshot fields per period, matching loadHealthData semantics', async () => {
@@ -224,14 +226,79 @@ describe('getHealthHistory', () => {
     const rows = await getHealthHistory('month', 2);
     expect(rows.map((r) => r.period)).toEqual(['2025-02', '2025-03']);
   });
+});
 
-  it('applies no minimum-history gating -- a period still gets an average even with less than 12mo of prior data', async () => {
-    const rows = await getHealthHistory('month');
-    // January has only ~2 weeks of transaction history behind it, yet still
-    // reports a (diluted) non-null average, consistent with
-    // getTrailing12moAverages' existing no-minimum behavior.
-    expect(rows[0].monthlyIncome).not.toBeNull();
-    expect(rows[0].monthlyIncome).toBeGreaterThan(0);
+describe('trailing averages with under 12 months of history', () => {
+  let seq = 0;
+  const tx = (date: string, amount: number, o: { category?: string; pending?: number; ignored?: number } = {}) =>
+    db.execute({
+      sql: 'INSERT INTO transactions (id, account_id, date, name, amount, category, pending, ignored) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      args: [`short${++seq}`, 'chk', date, 'T', amount, o.category ?? 'Food', o.pending ?? 0, o.ignored ?? 0],
+    });
+  const bal = (date: string) =>
+    db.execute({ sql: "INSERT INTO balance_history (account_id, balance, date) VALUES ('chk', 1000, ?)", args: [date] });
+  const today = () => new Date().toISOString().slice(0, 10);
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+
+  beforeEach(async () => {
+    for (const t of ['accounts', 'balance_history', 'transactions', 'hidden_categories']) await db.execute(`DELETE FROM ${t}`);
+    await db.execute("INSERT INTO accounts (id, name, type, subtype, excluded) VALUES ('chk', 'chk', 'depository', 'checking', 0)");
+  });
+
+  it.each([
+    ['2022-01-03', '2022-01', 100],                       // 3 days: floored at 1 month
+    ['2022-01-31', '2022-01', 100],                       // 1 month
+    ['2022-02-14', '2022-02', 200 / (1 + 14 / (365 / 12))], // part month
+    ['2022-06-30', '2022-06', 100],                       // 6 months
+    ['2022-12-31', '2022-12', 100],                       // 12 months
+    ['2023-06-30', '2023-06', 100],                       // capped at 12
+  ])('as of %s (%s) averages over the months of data', async (asOf, period, expected) => {
+    for (let i = 0; i < 18; i++) {
+      await tx(new Date(Date.UTC(2022, i, 1)).toISOString().slice(0, 10), 100);
+    }
+    await bal(asOf);
+    const [row] = await getHealthHistory('month');
+    expect(row.period).toBe(period);
+    expect(row.avgMonthlyExpenses).toBeCloseTo(expected, 6);
+  });
+
+  it('does not count pending, ignored, Transfer or hidden rows as the start of history', async () => {
+    await db.execute("INSERT INTO hidden_categories (category) VALUES ('Hidden')");
+    await tx('2020-01-01', 5, { pending: 1 });
+    await tx('2020-01-01', 5, { ignored: 1 });
+    await tx('2020-01-01', 5, { category: 'Transfer' });
+    await tx('2020-01-01', 5, { category: 'Hidden' });
+    await tx('2022-01-01', 100);
+    await bal('2022-01-31');
+    const [row] = await getHealthHistory('month');
+    expect(row.avgMonthlyExpenses).toBeCloseTo(100, 6);
+  });
+
+  it('live snapshot uses a few days of data as one month', async () => {
+    await tx(daysAgo(3), 900);
+    expect((await getTrailing12moAverages()).avgExpenses).toBeCloseTo(900, 6);
+  });
+
+  it('live snapshot and history agree on a partial window', async () => {
+    await tx(daysAgo(100), 900);
+    await tx(daysAgo(10), -3000, { category: 'Income' });
+    await bal(today());
+    const live = await loadHealthData();
+    const [row] = await getHealthHistory('month');
+    expect(live.avgMonthlyExpenses).toBeGreaterThan(900 / 4);
+    expect(live.avgMonthlyExpenses).toBeLessThan(900 / 3);
+    expect(row.avgMonthlyExpenses).toBeCloseTo(live.avgMonthlyExpenses, 6);
+    expect(row.monthlyIncome).toBeCloseTo(live.monthlyIncome, 6);
+    expect(row.monthlySavings).toBeCloseTo(live.monthlySavings, 6);
+  });
+
+  it('reports zeros, not a divide-by-zero, with no transactions', async () => {
+    await bal(today());
+    const live = await loadHealthData();
+    const [row] = await getHealthHistory('month');
+    for (const r of [live, row]) {
+      expect([r.avgMonthlyExpenses, r.monthlyIncome, r.monthlySavings]).toEqual([0, 0, 0]);
+    }
   });
 });
 
@@ -387,6 +454,7 @@ describe('getTrailing12moAverages', () => {
   it('keeps income and expenses on their own sides (12,000 in vs 3,600 out)', async () => {
     await tx({ date: daysAgo(30), amount: -12000, category: 'Income' });
     await tx({ date: daysAgo(40), amount: 3600, category: 'Food' });
+    await tx({ date: daysAgo(400), amount: 1, category: 'Food' }); // over a year of history
     const a = await getTrailing12moAverages();
     expect(a.avgIncome).toBeCloseTo(1000, 6);
     expect(a.avgExpenses).toBeCloseTo(300, 6);

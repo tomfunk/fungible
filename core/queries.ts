@@ -43,6 +43,30 @@ function summarizeBuckets(rows: { category: string; outflow: number; inflow: num
   return { income, expenses, net: income - expenses, byCategory };
 }
 
+/** The transactions the trailing-12mo averages are built from. */
+const AVERAGED_TXNS_SQL = `pending = 0 AND ignored = 0
+        AND category NOT IN (SELECT category FROM hidden_categories)
+        AND category != 'Transfer'`;
+
+/**
+ * Months of transaction data behind `asOfExpr`, the divisor for the trailing
+ * averages: whole calendar months from the earliest averaged transaction
+ * through asOf (inclusive), plus leftover days / (365/12), clamped to [1, 12].
+ * So 1 Jan..31 Jan is 1, 1 Jan..30 Jun is 6, and a few days of data is 1.
+ * No transactions gives 12 (the sums are 0 anyway).
+ */
+const dataMonthsSql = (asOfExpr: string) => `(
+  SELECT COALESCE(MIN(12.0, MAX(1.0,
+    (strftime('%Y', nxt) - strftime('%Y', first)) * 12
+    + (strftime('%m', nxt) - strftime('%m', first))
+    + (strftime('%d', nxt) - strftime('%d', first)) / (365.0 / 12))), 12.0)
+  FROM (
+    SELECT date(${asOfExpr}, '+1 day') AS nxt, MIN(date) AS first
+    FROM transactions
+    WHERE ${AVERAGED_TXNS_SQL}
+  )
+)`;
+
 /**
  * Trailing-12-month income / expense / savings averages, netted per category by
  * the same rule as summarizeBuckets: a reimbursement sitting inside an expense
@@ -50,14 +74,17 @@ function summarizeBuckets(rows: { category: string; outflow: number; inflow: num
  * income at once. Summing raw outflows here would overstate avg_expenses, which
  * feeds runway, the FIRE number, and years-to-FIRE.
  *
+ * With less than 12 months of history the sums are divided by the months of
+ * data there actually are (dataMonthsSql), not by 12.
+ *
  * Shared by loadHealthData (TUI/GUI Health tab) and getFinancialHealth (agent),
  * which must not drift apart.
  */
 export const TRAILING_12MO_AVERAGES_SQL = `
   SELECT
-    COALESCE(SUM(spend), 0) / 12.0            AS avg_expenses,
-    COALESCE(SUM(inc), 0) / 12.0              AS avg_income,
-    COALESCE(SUM(inc) - SUM(spend), 0) / 12.0 AS avg_savings
+    COALESCE(SUM(spend), 0) / ${dataMonthsSql(`date('now')`)}            AS avg_expenses,
+    COALESCE(SUM(inc), 0) / ${dataMonthsSql(`date('now')`)}              AS avg_income,
+    COALESCE(SUM(inc) - SUM(spend), 0) / ${dataMonthsSql(`date('now')`)} AS avg_savings
   FROM (
     SELECT
       CASE WHEN category = '${UNCATEGORIZED}' THEN outflow
@@ -70,9 +97,7 @@ export const TRAILING_12MO_AVERAGES_SQL = `
         SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS inflow
       FROM transactions
       WHERE date >= date('now', '-12 months')
-        AND pending = 0 AND ignored = 0
-        AND category NOT IN (SELECT category FROM hidden_categories)
-        AND category != 'Transfer'
+        AND ${AVERAGED_TXNS_SQL}
       GROUP BY category
     )
   )
@@ -88,8 +113,7 @@ export const TRAILING_12MO_AVERAGES_SQL = `
  * query, because the outflow>inflow netting is applied over the whole
  * 12-month window per category, not per month (flooring at 0 per month would
  * lose cross-month refund/reimbursement offsetting the whole-window version
- * captures). TRAILING_12MO_AVERAGES_SQL / getTrailing12moAverages() are left
- * untouched -- this is purely additive.
+ * captures). The divisor is the same dataMonthsSql rule as the live query.
  */
 export async function getTrailing12moTotalsAsOf(
   asOf: string,
@@ -97,9 +121,9 @@ export async function getTrailing12moTotalsAsOf(
   const result = await db.execute({
     sql: `
       SELECT
-        COALESCE(SUM(spend), 0) / 12.0            AS avg_expenses,
-        COALESCE(SUM(inc), 0) / 12.0              AS avg_income,
-        COALESCE(SUM(inc) - SUM(spend), 0) / 12.0 AS avg_savings
+        COALESCE(SUM(spend), 0) / ${dataMonthsSql('?1')}            AS avg_expenses,
+        COALESCE(SUM(inc), 0) / ${dataMonthsSql('?1')}              AS avg_income,
+        COALESCE(SUM(inc) - SUM(spend), 0) / ${dataMonthsSql('?1')} AS avg_savings
       FROM (
         SELECT
           CASE WHEN category = '${UNCATEGORIZED}' THEN outflow
@@ -111,16 +135,14 @@ export async function getTrailing12moTotalsAsOf(
             SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END)  AS outflow,
             SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS inflow
           FROM transactions
-          WHERE date >= date(?, '-12 months')
-            AND date <= ?
-            AND pending = 0 AND ignored = 0
-            AND category NOT IN (SELECT category FROM hidden_categories)
-            AND category != 'Transfer'
+          WHERE date >= date(?1, '-12 months')
+            AND date <= ?1
+            AND ${AVERAGED_TXNS_SQL}
           GROUP BY category
         )
       )
     `,
-    args: [asOf, asOf],
+    args: [asOf],
   });
   const row = result.rows[0] as unknown as { avg_expenses: number; avg_income: number; avg_savings: number };
   return {

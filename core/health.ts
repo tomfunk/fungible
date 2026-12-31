@@ -33,7 +33,8 @@ export type Trailing12moAverages = {
 
 /**
  * Trailing-365-day income/expense/savings averages (rolling `date('now','-12
- * months')` window, not aligned to calendar months). Shared by loadHealthData
+ * months')` window, not aligned to calendar months), divided by the months of
+ * data available when there are fewer than 12. Shared by loadHealthData
  * (TUI/GUI Health tab) and getFinancialHealth (agent), which must not drift
  * apart — see TRAILING_12MO_AVERAGES_SQL for the SQL itself.
  *
@@ -166,10 +167,9 @@ export type HealthHistoryPeriod = {
  * and gui's Health.tsx), not persisted settings, so gui/tui re-run the pure
  * functions in health-metrics.ts per period with their own live dial values.
  *
- * Like getTrailing12moAverages, this applies NO minimum-history gating: a
- * period with under 12 months of prior transactions still gets an average
- * (just diluted toward 0 by the `/ 12.0` divisor), for consistency with the
- * live snapshot number's existing behavior.
+ * Every period is returned. As in getTrailing12moAverages, one with under 12
+ * months of prior transactions averages over the months it does have (minimum
+ * 1) instead of being diluted by 12.
  *
  * One windowed query for the balance fields (getHealthBalanceHistory), plus
  * one getTrailing12moTotalsAsOf call per period for the trailing-12mo
